@@ -112,6 +112,7 @@ class PlannerAgent(BaseAgent):
             ),
             max_attempts=5,
             retry_delay=5,
+            error_context="planner",
         )
         
         for idx, response in enumerate(response_list):

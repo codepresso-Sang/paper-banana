@@ -32,6 +32,7 @@ from agents.retriever_agent import RetrieverAgent
 from agents.polish_agent import PolishAgent
 
 from utils import config, paperviz_processor
+from utils.token_tracker import get_tracker
 
 
 async def main():
@@ -148,6 +149,16 @@ async def main():
 
     # Final save
     await save_results_and_scores(all_result_list)
+    
+    # Print token usage summary
+    tracker = get_tracker()
+    tracker.print_summary()
+    
+    # Save token usage to file
+    token_usage_file = exp_config.result_dir / f"token_usage_{exp_config.exp_name}.json"
+    tracker.save_to_file(token_usage_file)
+    print(f"\n💾 Token usage saved to: {token_usage_file}")
+    
     print("Processing completed.")
 
 

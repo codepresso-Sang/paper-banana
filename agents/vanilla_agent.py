@@ -157,6 +157,7 @@ class VanillaAgent(BaseAgent):
                     config=image_config,
                     max_attempts=5,
                     retry_delay=30,
+                    error_context="vanilla",
                 )
             else:
                 gen_config_args["response_modalities"] = ["IMAGE"]
@@ -170,6 +171,7 @@ class VanillaAgent(BaseAgent):
                     config=types.GenerateContentConfig(**gen_config_args),
                     max_attempts=5,
                     retry_delay=30,
+                    error_context="vanilla",
                 )
         else:
             # Code/text generation — use the unified router
@@ -179,6 +181,7 @@ class VanillaAgent(BaseAgent):
                 config=types.GenerateContentConfig(**gen_config_args),
                 max_attempts=5,
                 retry_delay=30,
+                error_context="vanilla",
             )
         
         output_key = f"vanilla_{cfg['task_name']}_base64_jpg"

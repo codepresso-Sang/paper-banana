@@ -86,6 +86,7 @@ class StylistAgent(BaseAgent):
             ),
             max_attempts=5,
             retry_delay=5,
+            error_context="stylist",
         )
         
         data[output_desc_key] = response_list[0]

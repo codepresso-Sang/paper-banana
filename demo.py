@@ -35,6 +35,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 print("DEBUG: Importing agents...")
 import yaml
 import shutil
+from utils.token_tracker import get_tracker
 configs_dir = Path(__file__).parent / "configs"
 config_path = configs_dir / "model_config.yaml"
 template_path = configs_dir / "model_config.template.yaml"
@@ -346,7 +347,7 @@ def display_candidate_result(result, candidate_id, exp_mode):
     if final_image_key and final_image_key in result:
         img = base64_to_image(result[final_image_key])
         if img:
-            st.image(img, use_container_width=True, caption=f"Candidate {candidate_id} (Final)")
+            st.image(img, width="stretch", caption=f"Candidate {candidate_id} (Final)")
             
             # Add download button
             buffered = BytesIO()
@@ -357,7 +358,7 @@ def display_candidate_result(result, candidate_id, exp_mode):
                 file_name=f"candidate_{candidate_id}.png",
                 mime="image/png",
                 key=f"download_candidate_{candidate_id}",
-                use_container_width=True
+                width="stretch"
             )
         else:
             st.error(f"Failed to decode image for Candidate {candidate_id}")
@@ -377,7 +378,7 @@ def display_candidate_result(result, candidate_id, exp_mode):
                 # Display the image for this stage
                 stage_img = base64_to_image(result.get(stage['image_key']))
                 if stage_img:
-                    st.image(stage_img, use_container_width=True)
+                    st.image(stage_img, width="stretch")
                 
                 # Show description
                 if stage['desc_key'] in result:
@@ -413,7 +414,7 @@ def main():
     st.markdown("AI-powered scientific diagram generation and refinement")
     
     # Create tabs
-    tab1, tab2 = st.tabs(["📊 Generate Candidates", "✨ Refine Image"])
+    tab1, tab2, tab3 = st.tabs(["📊 Generate Candidates", "✨ Refine Image", "📦 Batch Run"])
     
     # ==================== TAB 1: Generate Candidates ====================
     with tab1:
@@ -623,10 +624,14 @@ The framework extends to statistical plots by adjusting the Visualizer and Criti
             )
         
         # Process button
-        if st.button("🚀 Generate Candidates", type="primary", use_container_width=True):
+        if st.button("🚀 Generate Candidates", type="primary", width="stretch"):
             if not method_content or not caption:
                 st.error("Please provide both method content and caption!")
             else:
+                # Reset token tracker for new generation
+                tracker = get_tracker()
+                tracker.reset()
+                
                 # Save to session state
                 st.session_state["method_content"] = method_content
                 st.session_state["caption"] = caption
@@ -672,8 +677,62 @@ The framework extends to statistical plots by adjusting the Visualizer and Criti
                                 f.write(json_string)
                             
                             st.session_state["json_file"] = str(json_filename)
+                            
+                            # Display token usage statistics
+                            tracker = get_tracker()
+                            stats = tracker.get_stats()
+                            
                             st.success(f"✅ Successfully generated {len(results)} candidates!")
                             st.info(f"💾 Results saved to: `{json_filename.name}`")
+                            
+                            # Display token usage in an expander
+                            with st.expander("📊 Token Usage Statistics", expanded=False):
+                                col1, col2, col3, col4, col5 = st.columns(5)
+                                with col1:
+                                    st.metric("Total Calls", stats.total_calls)
+                                with col2:
+                                    st.metric("Input Tokens", f"{stats.total_input_tokens:,}")
+                                with col3:
+                                    st.metric("Output Tokens", f"{stats.total_output_tokens:,}")
+                                with col4:
+                                    st.metric("Est. Cost", f"${stats.total_cost_usd:.4f}")
+                                with col5:
+                                    st.metric("Avg Time", f"{stats.avg_duration_ms / 1000:.1f}s")
+                                
+                                if stats.by_agent:
+                                    st.markdown("**By Agent:**")
+                                    agent_data = []
+                                    for agent, data in sorted(stats.by_agent.items()):
+                                        avg_time = data['duration_ms'] / data['calls'] if data['calls'] > 0 else 0
+                                        agent_data.append({
+                                            "Agent": agent,
+                                            "Calls": data["calls"],
+                                            "Input": f"{data['input']:,}",
+                                            "Output": f"{data['output']:,}",
+                                            "Cost": f"${data['cost']:.4f}",
+                                            "Avg Time": f"{avg_time / 1000:.1f}s"
+                                        })
+                                    st.table(agent_data)
+                                
+                                if stats.by_model:
+                                    st.markdown("**By Model:**")
+                                    model_data = []
+                                    for model, data in sorted(stats.by_model.items()):
+                                        avg_time = data['duration_ms'] / data['calls'] if data['calls'] > 0 else 0
+                                        model_data.append({
+                                            "Model": model,
+                                            "Calls": data["calls"],
+                                            "Input": f"{data['input']:,}",
+                                            "Output": f"{data['output']:,}",
+                                            "Cost": f"${data['cost']:.4f}",
+                                            "Avg Time": f"{avg_time / 1000:.1f}s"
+                                        })
+                                    st.table(model_data)
+                                
+                                # Save token usage to file
+                                token_usage_file = results_dir / f"token_usage_{datetime.now().strftime('%Y%m%d_%H%M%S')}.json"
+                                tracker.save_to_file(token_usage_file)
+                                st.info(f"📈 Token usage saved to: `{token_usage_file.name}`")
                         except Exception as e:
                             st.warning(f"⚠️ Generated {len(results)} candidates, but failed to save JSON: {e}")
                     except Exception as e:
@@ -697,7 +756,12 @@ The framework extends to statistical plots by adjusting the Visualizer and Criti
                 if json_file_path.exists():
                     col1, col2 = st.columns([3, 1])
                     with col1:
-                        st.info(f"📄 Results saved to: `{json_file_path.relative_to(Path.cwd())}`")
+                        try:
+                            display_path = json_file_path.relative_to(Path.cwd())
+                        except ValueError:
+                            # If not in cwd, use absolute path or just the name
+                            display_path = json_file_path.absolute()
+                        st.info(f"📄 Results saved to: `{display_path}`")
                     with col2:
                         with open(json_file_path, "r", encoding="utf-8") as f:
                             json_data = f.read()
@@ -706,7 +770,7 @@ The framework extends to statistical plots by adjusting the Visualizer and Criti
                             data=json_data,
                             file_name=json_file_path.name,
                             mime="application/json",
-                            use_container_width=True
+                            width="stretch"
                         )
             
             # Display results in a grid (3 columns)
@@ -767,7 +831,7 @@ The framework extends to statistical plots by adjusting the Visualizer and Criti
                     data=zip_buffer.getvalue(),
                     file_name=f"paperbanana_candidates_{datetime.now().strftime('%Y%m%d_%H%M%S')}.zip",
                     mime="application/zip",
-                    use_container_width=True
+                    width="stretch"
                 )
                 st.success("ZIP file ready for download!")
             except Exception as e:
@@ -815,7 +879,7 @@ The framework extends to statistical plots by adjusting the Visualizer and Criti
             
             with col1:
                 st.markdown("### Original Image")
-                st.image(uploaded_image, use_container_width=True)
+                st.image(uploaded_image, width="stretch")
             
             with col2:
                 st.markdown("### Edit Instructions")
@@ -827,7 +891,7 @@ The framework extends to statistical plots by adjusting the Visualizer and Criti
                     key="edit_prompt"
                 )
                 
-                if st.button("✨ Refine Image", type="primary", use_container_width=True):
+                if st.button("✨ Refine Image", type="primary", width="stretch"):
                     if not edit_prompt:
                         st.error("Please provide edit instructions!")
                     else:
@@ -870,12 +934,12 @@ The framework extends to statistical plots by adjusting the Visualizer and Criti
                 
                 with col1:
                     st.markdown("### Before")
-                    st.image(uploaded_image, use_container_width=True)
+                    st.image(uploaded_image, width="stretch")
                 
                 with col2:
                     st.markdown(f"### After ({refine_resolution})")
                     refined_image = Image.open(BytesIO(st.session_state["refined_image"]))
-                    st.image(refined_image, use_container_width=True)
+                    st.image(refined_image, width="stretch")
                     
                     # Download button
                     st.download_button(
@@ -883,8 +947,294 @@ The framework extends to statistical plots by adjusting the Visualizer and Criti
                         data=st.session_state["refined_image"],
                         file_name=f"refined_{refine_resolution}_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png",
                         mime="image/png",
-                        use_container_width=True
+                        width="stretch"
                     )
+
+    # ==================== TAB 3: Batch Run ====================
+    with tab3:
+        st.markdown("### Batch processing: generate diagrams from a JSON list of items")
+        st.caption('Upload a JSON file containing a list of `{"content": "...", "caption": "..."}` objects.')
+
+        with st.expander("⚙️ Batch Settings", expanded=True):
+            bc1, bc2, bc3, bc4 = st.columns(4)
+            with bc1:
+                batch_exp_mode = st.selectbox(
+                    "Pipeline Mode",
+                    ["demo_full", "demo_planner_critic"],
+                    index=0,
+                    key="batch_exp_mode",
+                )
+                batch_retrieval_setting = st.selectbox(
+                    "Retrieval Setting",
+                    ["auto", "manual", "random", "none"],
+                    index=0,
+                    key="batch_retrieval_setting",
+                )
+            with bc2:
+                batch_num_candidates = st.number_input(
+                    "Candidates per Item",
+                    min_value=1,
+                    max_value=10,
+                    value=3,
+                    key="batch_num_candidates",
+                )
+                batch_max_critic_rounds = st.number_input(
+                    "Max Critic Rounds",
+                    min_value=1,
+                    max_value=5,
+                    value=2,
+                    key="batch_max_critic_rounds",
+                )
+            with bc3:
+                batch_aspect_ratio = st.selectbox(
+                    "Aspect Ratio",
+                    ["21:9", "16:9", "3:2"],
+                    key="batch_aspect_ratio",
+                )
+                default_batch_main = get_config_val("defaults", "main_model_name", "MAIN_MODEL_NAME", "gemini-3.1-pro-preview")
+                batch_main_model = st.text_input(
+                    "Main Model",
+                    value=default_batch_main,
+                    key="batch_main_model",
+                )
+            with bc4:
+                default_batch_img = get_config_val("defaults", "image_gen_model_name", "IMAGE_GEN_MODEL_NAME", "gemini-3.1-flash-image-preview")
+                batch_image_model = st.text_input(
+                    "Image Gen Model",
+                    value=default_batch_img,
+                    key="batch_image_model",
+                )
+                batch_resolution = st.selectbox(
+                    "Output Resolution",
+                    ["2K", "4K"],
+                    index=0,
+                    key="batch_resolution",
+                    help="Target resolution for generated images",
+                )
+                batch_save_all = st.checkbox(
+                    "Save all candidates",
+                    value=True,
+                    key="batch_save_all",
+                    help="Save all candidates per item; uncheck to save only the first successful candidate",
+                )
+
+        st.divider()
+        st.markdown("## 📂 Upload Batch JSON")
+        st.caption('Expected format: `[{"content": "...", "caption": "..."}, ...]`')
+
+        batch_json_file = st.file_uploader(
+            "Choose a JSON file",
+            type=["json"],
+            key="batch_json_uploader",
+            help='JSON array with objects having "content" and "caption" fields',
+        )
+
+        if batch_json_file is not None:
+            try:
+                batch_items = json.loads(batch_json_file.read().decode("utf-8"))
+                if not isinstance(batch_items, list):
+                    st.error("JSON must be a list (array) of objects.")
+                else:
+                    st.success(f"✅ Loaded **{len(batch_items)}** items from `{batch_json_file.name}`")
+
+                    with st.expander(f"👁️ Preview (first {min(3, len(batch_items))} items)", expanded=False):
+                        for i, it in enumerate(batch_items[:3]):
+                            st.markdown(f"**Item {i}:**")
+                            col_a, col_b = st.columns([3, 2])
+                            with col_a:
+                                preview_content = it.get("content", "")
+                                st.text_area(
+                                    "content",
+                                    value=preview_content[:500] + ("..." if len(preview_content) > 500 else ""),
+                                    height=80,
+                                    key=f"preview_content_{i}",
+                                    disabled=True,
+                                )
+                            with col_b:
+                                preview_caption = it.get("caption", "")
+                                st.text_area(
+                                    "caption",
+                                    value=preview_caption[:300] + ("..." if len(preview_caption) > 300 else ""),
+                                    height=80,
+                                    key=f"preview_caption_{i}",
+                                    disabled=True,
+                                )
+
+                    total_candidates = len(batch_items) * batch_num_candidates
+                    st.info(f"📊 Will generate up to **{total_candidates}** candidate images across {len(batch_items)} items ({batch_num_candidates} candidates each)")
+
+                    if st.button("🚀 Run Batch", type="primary", key="batch_run_btn", width="stretch"):
+                        batch_output_dir = Path(__file__).parent / "output" / f"batch_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+                        batch_output_dir.mkdir(parents=True, exist_ok=True)
+
+                        progress_bar = st.progress(0)
+                        status_placeholder = st.empty()
+                        batch_results_summary = []
+                        task_name = "diagram"
+
+                        tracker = get_tracker()
+                        tracker.reset()
+
+                        for item_idx, item in enumerate(batch_items):
+                            item_content = item.get("content", "").strip()
+                            item_caption = item.get("caption", "").strip()
+
+                            short_caption = item_caption[:60] + ("..." if len(item_caption) > 60 else "")
+                            status_placeholder.info(f"⏳ Processing item {item_idx + 1}/{len(batch_items)}: `{short_caption}`")
+
+                            if not item_content or not item_caption:
+                                batch_results_summary.append({
+                                    "item_idx": item_idx,
+                                    "status": "skipped",
+                                    "reason": "Missing content or caption",
+                                    "saved": 0,
+                                })
+                                progress_bar.progress((item_idx + 1) / len(batch_items))
+                                continue
+
+                            try:
+                                input_data_list = create_sample_inputs(
+                                    method_content=item_content,
+                                    caption=item_caption,
+                                    aspect_ratio=batch_aspect_ratio,
+                                    num_copies=batch_num_candidates,
+                                    max_critic_rounds=batch_max_critic_rounds,
+                                )
+                                for d in input_data_list:
+                                    d["additional_info"]["image_size"] = batch_resolution
+
+                                item_results = asyncio.run(process_parallel_candidates(
+                                    input_data_list,
+                                    exp_mode=batch_exp_mode,
+                                    retrieval_setting=batch_retrieval_setting,
+                                    main_model_name=batch_main_model,
+                                    image_gen_model_name=batch_image_model,
+                                ))
+
+                                item_dir = batch_output_dir / f"item_{item_idx:03d}"
+                                item_dir.mkdir(parents=True, exist_ok=True)
+
+                                saved_count = 0
+                                for cand_idx, result in enumerate(item_results):
+                                    final_image_key = None
+                                    for round_idx in range(3, -1, -1):
+                                        ik = f"target_{task_name}_critic_desc{round_idx}_base64_jpg"
+                                        if ik in result and result[ik]:
+                                            final_image_key = ik
+                                            break
+                                    if not final_image_key:
+                                        final_image_key = (
+                                            f"target_{task_name}_stylist_desc0_base64_jpg"
+                                            if batch_exp_mode == "demo_full"
+                                            else f"target_{task_name}_desc0_base64_jpg"
+                                        )
+
+                                    if final_image_key and final_image_key in result and result[final_image_key]:
+                                        img = base64_to_image(result[final_image_key])
+                                        if img:
+                                            img.save(item_dir / f"candidate_{cand_idx:02d}.png", format="PNG")
+                                            saved_count += 1
+                                            if not batch_save_all:
+                                                break
+
+                                with open(item_dir / "meta.json", "w", encoding="utf-8") as mf:
+                                    json.dump(
+                                        {"content": item_content, "caption": item_caption, "candidates_saved": saved_count},
+                                        mf, ensure_ascii=False, indent=2,
+                                    )
+
+                                batch_results_summary.append({
+                                    "item_idx": item_idx,
+                                    "status": "success",
+                                    "saved": saved_count,
+                                    "output_path": str(item_dir),
+                                })
+
+                            except Exception as batch_item_err:
+                                batch_results_summary.append({
+                                    "item_idx": item_idx,
+                                    "status": "error",
+                                    "error": str(batch_item_err),
+                                    "saved": 0,
+                                })
+
+                            progress_bar.progress((item_idx + 1) / len(batch_items))
+
+                        status_placeholder.success(f"✅ Batch complete! Output saved to `{batch_output_dir}`")
+                        st.session_state["batch_results"] = batch_results_summary
+                        st.session_state["batch_output_dir"] = str(batch_output_dir)
+
+                        batch_stats = tracker.get_stats()
+                        with st.expander("📊 Token Usage", expanded=False):
+                            bts1, bts2, bts3, bts4 = st.columns(4)
+                            with bts1:
+                                st.metric("Total Calls", batch_stats.total_calls)
+                            with bts2:
+                                st.metric("Input Tokens", f"{batch_stats.total_input_tokens:,}")
+                            with bts3:
+                                st.metric("Output Tokens", f"{batch_stats.total_output_tokens:,}")
+                            with bts4:
+                                st.metric("Est. Cost", f"${batch_stats.total_cost_usd:.4f}")
+
+            except json.JSONDecodeError as je:
+                st.error(f"Invalid JSON: {je}")
+
+        # Show batch results from previous run
+        if "batch_results" in st.session_state:
+            batch_results_summary = st.session_state["batch_results"]
+            batch_output_dir_str = st.session_state.get("batch_output_dir", "")
+
+            st.divider()
+            st.markdown("## 📊 Batch Results")
+            st.info(f"📁 Output folder: `{batch_output_dir_str}`")
+
+            success_count = sum(1 for r in batch_results_summary if r["status"] == "success")
+            error_count = sum(1 for r in batch_results_summary if r["status"] == "error")
+            skip_count = sum(1 for r in batch_results_summary if r["status"] == "skipped")
+            total_saved = sum(r.get("saved", 0) for r in batch_results_summary)
+
+            sc1, sc2, sc3, sc4 = st.columns(4)
+            with sc1:
+                st.metric("✅ Success", success_count)
+            with sc2:
+                st.metric("❌ Errors", error_count)
+            with sc3:
+                st.metric("⏭️ Skipped", skip_count)
+            with sc4:
+                st.metric("🖼️ Images Saved", total_saved)
+
+            table_data = []
+            for r in batch_results_summary:
+                row = {"Item": r["item_idx"], "Status": r["status"], "Images Saved": r.get("saved", 0)}
+                if r["status"] == "error":
+                    row["Note"] = r.get("error", "")[:80]
+                elif r["status"] == "skipped":
+                    row["Note"] = r.get("reason", "")
+                else:
+                    row["Note"] = r.get("output_path", "")
+                table_data.append(row)
+            st.table(table_data)
+
+            batch_out_path = Path(batch_output_dir_str)
+            if batch_out_path.exists():
+                try:
+                    import zipfile as _zipfile
+                    zip_buf = BytesIO()
+                    with _zipfile.ZipFile(zip_buf, "w", _zipfile.ZIP_DEFLATED) as zf:
+                        for img_path in sorted(batch_out_path.rglob("*.png")):
+                            zf.write(img_path, arcname=img_path.relative_to(batch_out_path))
+                    zip_buf.seek(0)
+                    if zip_buf.getbuffer().nbytes > 0:
+                        st.download_button(
+                            label="⬇️ Download All Images (ZIP)",
+                            data=zip_buf.getvalue(),
+                            file_name=f"batch_output_{batch_out_path.name}.zip",
+                            mime="application/zip",
+                            width="stretch",
+                        )
+                except Exception as zip_err:
+                    st.warning(f"Could not create ZIP: {zip_err}")
+
 
 if __name__ == "__main__":
     main()

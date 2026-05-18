@@ -183,6 +183,7 @@ class VisualizerAgent(BaseAgent):
                         config=image_config,
                         max_attempts=5,
                         retry_delay=30,
+                        error_context="visualizer",
                     )
                 else:
                     # Gemini direct image generation
@@ -197,6 +198,7 @@ class VisualizerAgent(BaseAgent):
                         config=types.GenerateContentConfig(**gen_config_args),
                         max_attempts=5,
                         retry_delay=30,
+                        error_context="visualizer",
                     )
             else:
                 # Code generation for plots — use the unified router
@@ -206,6 +208,7 @@ class VisualizerAgent(BaseAgent):
                     config=types.GenerateContentConfig(**gen_config_args),
                     max_attempts=5,
                     retry_delay=30,
+                    error_context="visualizer",
                 )
             
             if not response_list or not response_list[0]:

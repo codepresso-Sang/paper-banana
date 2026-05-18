@@ -19,6 +19,7 @@ Utility functions for interacting with Gemini and Claude APIs, image processing,
 import json
 import asyncio
 import base64
+import time
 from io import BytesIO
 from functools import partial
 from ast import literal_eval
@@ -36,6 +37,8 @@ import os
 
 import yaml
 from pathlib import Path
+
+from utils.token_tracker import record_usage
 
 # Load config
 config_path = Path(__file__).parent.parent / "configs" / "model_config.yaml"
@@ -161,6 +164,10 @@ async def call_gemini_with_retry_async(
         config.candidate_count = 8
 
     current_contents = contents
+    total_input_tokens = 0
+    total_output_tokens = 0
+    start_time = time.time()
+    
     for attempt in range(max_attempts):
         try:
             # Use global client
@@ -168,9 +175,20 @@ async def call_gemini_with_retry_async(
 
             # Convert generic content list to Gemini's format right before the API call
             gemini_contents = _convert_to_gemini_parts(current_contents)
+            
+            call_start = time.time()
             response = await client.aio.models.generate_content(
                 model=model_name, contents=gemini_contents, config=config
             )
+            call_duration = (time.time() - call_start) * 1000  # Convert to ms
+
+            # Track token usage from response metadata
+            if hasattr(response, 'usage_metadata') and response.usage_metadata:
+                usage = response.usage_metadata
+                input_tokens = getattr(usage, 'prompt_token_count', 0)
+                output_tokens = getattr(usage, 'candidates_token_count', 0)
+                total_input_tokens += input_tokens
+                total_output_tokens += output_tokens
 
             # If we are using Image Generation models to generate images
             if (
@@ -222,9 +240,32 @@ async def call_gemini_with_retry_async(
             else:
                 print(f"Error: All {max_attempts} attempts failed{context_msg}")
                 result_list = ["Error"] * target_candidate_count
+                # Record error with duration
+                total_duration = (time.time() - start_time) * 1000
+                record_usage(
+                    model_name=model_name,
+                    provider="gemini",
+                    agent_name=error_context or "unknown",
+                    duration_ms=total_duration,
+                    error=True,
+                    error_message=str(e)
+                )
 
     if len(result_list) < target_candidate_count:
         result_list.extend(["Error"] * (target_candidate_count - len(result_list)))
+    
+    # Record successful usage with total duration
+    if total_input_tokens > 0 or total_output_tokens > 0:
+        total_duration = (time.time() - start_time) * 1000
+        record_usage(
+            model_name=model_name,
+            provider="gemini",
+            agent_name=error_context or "unknown",
+            input_tokens=total_input_tokens,
+            output_tokens=total_output_tokens,
+            duration_ms=total_duration
+        )
+    
     return result_list
 
 def _convert_to_claude_format(contents: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -298,6 +339,10 @@ async def call_claude_with_retry_async(
     candidate_num = config["candidate_num"]
     max_output_tokens = config["max_output_tokens"]
     response_text_list = []
+    
+    total_input_tokens = 0
+    total_output_tokens = 0
+    start_time = time.time()
 
     # --- Preparation Phase ---
     # Convert to the Claude-specific format and perform an initial optimistic resize.
@@ -320,6 +365,12 @@ async def call_claude_with_retry_async(
                 system=system_prompt,
             )
             response_text_list.append(first_response.content[0].text)
+            
+            # Track token usage
+            if hasattr(first_response, 'usage'):
+                total_input_tokens += getattr(first_response.usage, 'input_tokens', 0)
+                total_output_tokens += getattr(first_response.usage, 'output_tokens', 0)
+            
             is_input_valid = True
             break
 
@@ -336,6 +387,16 @@ async def call_claude_with_retry_async(
     if not is_input_valid:
         print(
             f"Error: All {max_attempts} attempts failed to validate the input{context_msg}. Returning errors."
+        )
+        # Record error with duration
+        total_duration = (time.time() - start_time) * 1000
+        record_usage(
+            model_name=model_name,
+            provider="anthropic",
+            agent_name=error_context or "unknown",
+            duration_ms=total_duration,
+            error=True,
+            error_message="Failed to validate input after max attempts"
         )
         return ["Error"] * candidate_num
 
@@ -366,6 +427,22 @@ async def call_claude_with_retry_async(
                 response_text_list.append("Error")
             else:
                 response_text_list.append(res.content[0].text)
+                # Track token usage for each successful response
+                if hasattr(res, 'usage'):
+                    total_input_tokens += getattr(res.usage, 'input_tokens', 0)
+                    total_output_tokens += getattr(res.usage, 'output_tokens', 0)
+
+    # Record successful usage with duration
+    if total_input_tokens > 0 or total_output_tokens > 0:
+        total_duration = (time.time() - start_time) * 1000
+        record_usage(
+            model_name=model_name,
+            provider="anthropic",
+            agent_name=error_context or "unknown",
+            input_tokens=total_input_tokens,
+            output_tokens=total_output_tokens,
+            duration_ms=total_duration
+        )
 
     return response_text_list
 
@@ -381,6 +458,10 @@ async def call_openai_with_retry_async(
     candidate_num = config["candidate_num"]
     max_completion_tokens = config["max_completion_tokens"]
     response_text_list = []
+    
+    total_input_tokens = 0
+    total_output_tokens = 0
+    start_time = time.time()
 
     # --- Preparation Phase ---
     # Convert to the OpenAI-specific format
@@ -410,6 +491,12 @@ async def call_openai_with_retry_async(
                     await asyncio.sleep(retry_delay)
                 continue
             response_text_list.append(content)
+            
+            # Track token usage
+            if hasattr(first_response, 'usage') and first_response.usage:
+                total_input_tokens += getattr(first_response.usage, 'prompt_tokens', 0)
+                total_output_tokens += getattr(first_response.usage, 'completion_tokens', 0)
+            
             is_input_valid = True
             break  # Exit the validation loop
 
@@ -426,6 +513,16 @@ async def call_openai_with_retry_async(
     if not is_input_valid:
         print(
             f"Error: All {max_attempts} attempts failed to validate the input{context_msg}. Returning errors."
+        )
+        # Record error with duration
+        total_duration = (time.time() - start_time) * 1000
+        record_usage(
+            model_name=model_name,
+            provider="openai",
+            agent_name=error_context or "unknown",
+            duration_ms=total_duration,
+            error=True,
+            error_message="Failed to validate input after max attempts"
         )
         return ["Error"] * candidate_num
 
@@ -456,6 +553,22 @@ async def call_openai_with_retry_async(
                 response_text_list.append("Error")
             else:
                 response_text_list.append(res.choices[0].message.content or "Error")
+                # Track token usage for each successful response
+                if hasattr(res, 'usage') and res.usage:
+                    total_input_tokens += getattr(res.usage, 'prompt_tokens', 0)
+                    total_output_tokens += getattr(res.usage, 'completion_tokens', 0)
+
+    # Record successful usage with duration
+    if total_input_tokens > 0 or total_output_tokens > 0:
+        total_duration = (time.time() - start_time) * 1000
+        record_usage(
+            model_name=model_name,
+            provider="openai",
+            agent_name=error_context or "unknown",
+            input_tokens=total_input_tokens,
+            output_tokens=total_output_tokens,
+            duration_ms=total_duration
+        )
 
     return response_text_list
 
@@ -533,6 +646,10 @@ async def call_openrouter_with_retry_async(
     candidate_num = config["candidate_num"]
     max_completion_tokens = config["max_completion_tokens"]
     response_text_list = []
+    
+    total_input_tokens = 0
+    total_output_tokens = 0
+    start_time = time.time()
 
     current_contents = contents
 
@@ -556,6 +673,12 @@ async def call_openrouter_with_retry_async(
                     await asyncio.sleep(retry_delay)
                 continue
             response_text_list.append(content)
+            
+            # Track token usage
+            if hasattr(first_response, 'usage') and first_response.usage:
+                total_input_tokens += getattr(first_response.usage, 'prompt_tokens', 0)
+                total_output_tokens += getattr(first_response.usage, 'completion_tokens', 0)
+            
             is_input_valid = True
             break
 
@@ -573,6 +696,16 @@ async def call_openrouter_with_retry_async(
     if not is_input_valid:
         context_msg = f" for {error_context}" if error_context else ""
         print(f"Error: All {max_attempts} OpenRouter attempts failed{context_msg}.")
+        # Record error with duration
+        total_duration = (time.time() - start_time) * 1000
+        record_usage(
+            model_name=model_name,
+            provider="openrouter",
+            agent_name=error_context or "unknown",
+            duration_ms=total_duration,
+            error=True,
+            error_message="Failed to validate input after max attempts"
+        )
         return ["Error"] * candidate_num
 
     remaining_candidates = candidate_num - 1
@@ -597,6 +730,22 @@ async def call_openrouter_with_retry_async(
                 response_text_list.append("Error")
             else:
                 response_text_list.append(res.choices[0].message.content or "Error")
+                # Track token usage for each successful response
+                if hasattr(res, 'usage') and res.usage:
+                    total_input_tokens += getattr(res.usage, 'prompt_tokens', 0)
+                    total_output_tokens += getattr(res.usage, 'completion_tokens', 0)
+
+    # Record successful usage with duration
+    if total_input_tokens > 0 or total_output_tokens > 0:
+        total_duration = (time.time() - start_time) * 1000
+        record_usage(
+            model_name=model_name,
+            provider="openrouter",
+            agent_name=error_context or "unknown",
+            input_tokens=total_input_tokens,
+            output_tokens=total_output_tokens,
+            duration_ms=total_duration
+        )
 
     return response_text_list
 

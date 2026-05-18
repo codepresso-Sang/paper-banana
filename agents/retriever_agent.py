@@ -170,6 +170,7 @@ class RetrieverAgent(BaseAgent):
             ),
             max_attempts=5,
             retry_delay=30,
+            error_context="retriever",
         )
         
         # Parse the retrieval result (migrated from get_references.py)

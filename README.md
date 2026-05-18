@@ -222,12 +222,24 @@ streamlit run visualize/show_referenced_eval.py
 - **Pipeline Visualization**: Track the evolution through Planner → Stylist → Critic stages
 - **High-Resolution Refinement**: Upscale to 2K/4K using Image Generation APIs
 - **Batch Export**: Download all candidates as PNG or ZIP
+- **Token Usage Tracking**: Monitor API usage and estimated costs in real-time
 
 ### Extensible Design
 - **Modular Agents**: Each agent is independently configurable
 - **Task Support**: Handles both conceptual diagrams and data plots
 - **Evaluation Framework**: Built-in evaluation against ground truth with multiple metrics
 - **Async Processing**: Efficient batch processing with configurable concurrency
+- **Cost Monitoring**: Built-in token tracking with detailed statistics and cost estimation
+
+### Token Usage Tracking
+PaperBanana includes comprehensive token usage tracking to help you monitor API costs:
+- **Real-time Monitoring**: Track token usage across all API calls
+- **Cost Estimation**: Automatic cost calculation based on provider pricing
+- **Detailed Statistics**: Breakdown by agent, model, and provider
+- **Export to JSON**: Save usage data for analysis and reporting
+- **Streamlit Integration**: Visual dashboard in the demo UI
+
+See [Token Tracking Documentation](docs/TOKEN_TRACKING.md) for details.
 
 
 ## Community Supports

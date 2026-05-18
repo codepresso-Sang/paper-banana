@@ -124,6 +124,7 @@ class CriticAgent(BaseAgent):
             ),
             max_attempts=5,
             retry_delay=5,
+            error_context="critic",
         )
         
         cleaned_response = (

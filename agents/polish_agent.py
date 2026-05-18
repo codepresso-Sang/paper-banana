@@ -177,6 +177,7 @@ class PolishAgent(BaseAgent):
                     config=image_config,
                     max_attempts=5,
                     retry_delay=30,
+                    error_context="polish",
                 )
             else:
                 response_list = await generation_utils.call_gemini_with_retry_async(
@@ -195,6 +196,7 @@ class PolishAgent(BaseAgent):
                     ),
                     max_attempts=5,
                     retry_delay=30,
+                    error_context="polish",
                 )
             
             if response_list and response_list[0]:
