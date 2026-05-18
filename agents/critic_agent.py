@@ -50,22 +50,24 @@ class CriticAgent(BaseAgent):
                 "context_labels": ["Methodology Section", "Figure Caption"],
             }
 
-    async def process(self, data: Dict[str, Any], source: str = "stylist") -> Dict[str, Any]:
+    async def process(self, data: Dict[str, Any], source: str = "stylist", visualizer_agent=None) -> Dict[str, Any]:
         """
         Unified processing method for both diagram and plot critique.
         Uses task_config to determine task-specific parameters.
-        
+
         Args:
             data: Input data dictionary
-            source: Source of the input for round 0 critique. 
+            source: Source of the input for round 0 critique.
                    - "stylist": Use stylist output (default for backward compatibility)
                    - "planner": Use planner output (for planner-critic workflow)
+            visualizer_agent: Optional VisualizerAgent reference used to thread
+                              prev_response_id for gpt-image-2 multi-turn sessions.
         """
         cfg = self.task_config
         task_name = cfg["task_name"]
-        
+
         round_idx = data.get("current_critic_round", 0)
-        
+
         if round_idx == 0:
             # First round: use specified source (stylist or planner)
             if source == "stylist":
@@ -76,7 +78,7 @@ class CriticAgent(BaseAgent):
                 base64_key = f"target_{task_name}_desc0_base64_jpg"
             else:
                 raise ValueError(f"Invalid source '{source}'. Must be 'stylist' or 'planner'.")
-            
+
             detailed_description = data[desc_key]
             image_base64 = data.get(base64_key)
         else:
@@ -146,6 +148,21 @@ class CriticAgent(BaseAgent):
 
         if revised_description.strip() == "No changes needed.":
             data[f"target_{task_name}_critic_desc{round_idx}"] = detailed_description
+
+        # Thread prev_response_id for gpt-image-2 multi-turn: carry the Responses API
+        # response_id from the just-rendered image so the next visualizer call can
+        # continue the conversation without replaying the full context.
+        is_gpt_image_2 = "gpt-image-2" in self.exp_config.image_gen_model_name
+        if is_gpt_image_2 and visualizer_agent is not None and hasattr(visualizer_agent, "last_response_ids"):
+            # desc_key holds the key that was used in the most recent visualizer call
+            # (stylist/planner desc for round 0, critic desc{round-1} for subsequent rounds).
+            response_id = visualizer_agent.last_response_ids.get(desc_key)
+            if response_id:
+                data.setdefault("additional_info", {})["prev_response_id"] = response_id
+        else:
+            # Prevent prev_response_id from leaking into non-gpt-image-2 sessions.
+            if "additional_info" in data:
+                data["additional_info"].pop("prev_response_id", None)
 
         return data
 

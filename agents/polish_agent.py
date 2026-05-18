@@ -164,7 +164,56 @@ class PolishAgent(BaseAgent):
         # Generate polished image
         aspect_ratio = data.get("additional_info", {}).get("rounded_ratio", "16:9")
         try:
-            if generation_utils.openrouter_client is not None:
+            if not self.image_gen_model_name.startswith("openrouter/") and "gpt-image" in self.image_gen_model_name:
+                # OpenAI branch: images.edits (single-shot) or Responses API (continuation)
+                gpt_size_params = generation_utils._resolve_gpt_image_params(aspect_ratio)
+                image_config = {
+                    "size": gpt_size_params["size"],
+                    "quality": getattr(self.exp_config, "gpt_image_quality", "medium") if hasattr(self, "exp_config") else "medium",
+                    "background": "opaque",
+                    "output_format": "png",
+                }
+                prev_response_id = data.get("additional_info", {}).get("prev_response_id")
+
+                if prev_response_id and "gpt-image-2" in self.image_gen_model_name:
+                    # Continuation mode: use Responses API for stateful chaining
+                    try:
+                        b64_data, new_response_id = await generation_utils.call_openai_responses_image_with_retry_async(
+                            model_name=self.image_gen_model_name,
+                            prompt=user_prompt,
+                            config=image_config,
+                            prev_response_id=prev_response_id,
+                            input_images=[gt_image_b64],
+                            max_attempts=5,
+                            retry_delay=30,
+                            error_context="polish",
+                        )
+                        if new_response_id:
+                            data.setdefault("additional_info", {})["prev_response_id"] = new_response_id
+                        response_list = [b64_data]
+                    except generation_utils.PreviousResponseIdExpired:
+                        print("[polish] prev_response_id expired, falling back to images.edits")
+                        response_list = await generation_utils.call_openai_image_edit_with_retry_async(
+                            model_name=self.image_gen_model_name,
+                            prompt=user_prompt,
+                            image_b64_list=[gt_image_b64],
+                            config=image_config,
+                            max_attempts=5,
+                            retry_delay=30,
+                            error_context="polish",
+                        )
+                else:
+                    # Default / single-shot mode: use images.edits
+                    response_list = await generation_utils.call_openai_image_edit_with_retry_async(
+                        model_name=self.image_gen_model_name,
+                        prompt=user_prompt,
+                        image_b64_list=[gt_image_b64],
+                        config=image_config,
+                        max_attempts=5,
+                        retry_delay=30,
+                        error_context="polish",
+                    )
+            elif generation_utils.openrouter_client is not None:
                 image_config = {
                     "system_prompt": self.system_prompt,
                     "temperature": self.exp_config.temperature,

@@ -501,6 +501,10 @@ def main():
                 image_model_presets.append("gemini-3-pro-image-preview")
             if "gemini-3.1-flash-image-preview" not in image_model_presets:
                 image_model_presets.insert(0, "gemini-3.1-flash-image-preview")
+            if "gpt-image-2" not in image_model_presets:
+                image_model_presets.append("gpt-image-2")
+            if "openrouter/openai/gpt-image-2" not in image_model_presets:
+                image_model_presets.append("openrouter/openai/gpt-image-2")
             image_model_presets.append("Custom")
             image_model_selection = st.selectbox(
                 "Image Generation Model Name",

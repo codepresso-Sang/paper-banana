@@ -17,7 +17,17 @@
 # Default Models (must not be empty — used for all generation calls)
 defaults:
   main_model_name: "gemini-3.1-pro-preview"
+  # image_gen_model_name options:
+  #   - "gemini-3.1-flash-image-preview" (default, fastest)
+  #   - "gemini-3-pro-image-preview"
+  #   - "gpt-image-2" (OpenAI direct, requires openai_api_key; supports multi-turn via Responses API)
+  #   - "openrouter/openai/gpt-image-2" (via OpenRouter; subject to OpenRouter availability)
   image_gen_model_name: "gemini-3.1-flash-image-preview"
+  # gpt_image_quality (gpt-image-* only): "low" | "medium" | "high"
+  #   low    ~5-10s/img   $0.011 — quick iteration, lowest quality
+  #   medium ~15-30s/img  $0.042 — recommended default (balance)
+  #   high   ~30-60s/img  $0.167 — publication quality, slowest
+  gpt_image_quality: "medium"
   
 # API Keys. If you are using all gemini models, you can leave the other keys empty.
 api_keys:

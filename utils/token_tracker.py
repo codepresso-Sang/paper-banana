@@ -38,6 +38,7 @@ class TokenUsage:
     duration_ms: float = 0.0  # API call duration in milliseconds
     error: bool = False
     error_message: str = ""
+    image_count: int = 0  # number of images generated (for image-pricing models)
 
 
 @dataclass
@@ -70,6 +71,9 @@ class TokenTracker:
         "gpt-4o": {"input": 2.5, "output": 10.0},
         "gpt-4o-mini": {"input": 0.15, "output": 0.6},
         "gpt-image-3-high": {"input": 0.04, "output": 0.04},  # per image, not tokens
+        # TODO verify gpt-image-2 pricing — placeholder values
+        "gpt-image-2": {"low": 0.011, "medium": 0.042, "high": 0.167},
+        "openrouter/openai/gpt-image-2": {"low": 0.011, "medium": 0.042, "high": 0.167},
         "claude-3-5-sonnet-20241022": {"input": 3.0, "output": 15.0},
         "claude-3-opus": {"input": 15.0, "output": 75.0},
         "claude-3-haiku": {"input": 0.25, "output": 1.25},
@@ -95,8 +99,20 @@ class TokenTracker:
         """Check if tracking is enabled"""
         return self._enabled
     
-    def _estimate_cost(self, model_name: str, input_tokens: int, output_tokens: int) -> float:
-        """Estimate cost based on token usage and pricing"""
+    def _estimate_cost(
+        self,
+        model_name: str,
+        input_tokens: int,
+        output_tokens: int,
+        image_count: int = 0,
+        quality: str = "high",
+    ) -> float:
+        """Estimate cost based on token usage and pricing.
+
+        For image-pricing models (pricing dict has low/medium/high keys),
+        cost is calculated as image_count * tier_price.
+        For token-based models, cost is calculated per million tokens.
+        """
         pricing = self.PRICING.get(model_name)
         if not pricing:
             # Try to find approximate pricing for similar models
@@ -104,11 +120,16 @@ class TokenTracker:
                 if key.split("/")[-1] in model_name or model_name in key:
                     pricing = price
                     break
-        
+
         if not pricing:
             return 0.0
-        
-        # Calculate cost per million tokens
+
+        # Image-tier pricing: dict has low/medium/high keys instead of input/output
+        if "low" in pricing and "medium" in pricing and "high" in pricing:
+            tier = quality if quality in pricing else "high"
+            return image_count * pricing[tier]
+
+        # Token-based pricing: cost per million tokens
         input_cost = (input_tokens / 1_000_000) * pricing["input"]
         output_cost = (output_tokens / 1_000_000) * pricing["output"]
         return input_cost + output_cost
@@ -123,18 +144,35 @@ class TokenTracker:
         total_tokens: Optional[int] = None,
         duration_ms: float = 0.0,
         error: bool = False,
-        error_message: str = ""
+        error_message: str = "",
+        image_count: Optional[int] = None,
+        quality: str = "high",
+        cost_override: Optional[float] = None,
     ):
-        """Record a single API call's token usage"""
+        """Record a single API call's token usage.
+
+        New optional params (backward-compatible):
+        - image_count: number of images generated; used for image-tier cost models
+        - quality: image quality tier ("low", "medium", "high"); used with image_count
+        - cost_override: if set, bypasses all cost estimation and uses this value directly
+        """
         if not self._enabled:
             return
-        
+
         with self._lock:
             if total_tokens is None:
                 total_tokens = input_tokens + output_tokens
-            
-            cost = self._estimate_cost(model_name, input_tokens, output_tokens)
-            
+
+            img_count = image_count if image_count is not None else 0
+
+            if cost_override is not None:
+                cost = cost_override
+            else:
+                cost = self._estimate_cost(
+                    model_name, input_tokens, output_tokens,
+                    image_count=img_count, quality=quality
+                )
+
             usage = TokenUsage(
                 timestamp=datetime.now().isoformat(),
                 model_name=model_name,
@@ -146,9 +184,10 @@ class TokenTracker:
                 cost_usd=cost,
                 duration_ms=duration_ms,
                 error=error,
-                error_message=error_message
+                error_message=error_message,
+                image_count=img_count,
             )
-            
+
             self.usage_records.append(usage)
     
     def get_stats(self) -> TokenStats:
@@ -307,9 +346,18 @@ def record_usage(
     total_tokens: Optional[int] = None,
     duration_ms: float = 0.0,
     error: bool = False,
-    error_message: str = ""
+    error_message: str = "",
+    image_count: Optional[int] = None,
+    quality: str = "high",
+    cost_override: Optional[float] = None,
 ):
-    """Convenience function to record usage on global tracker"""
+    """Convenience function to record usage on global tracker.
+
+    New optional params (backward-compatible):
+    - image_count: number of images generated; used for image-tier cost models
+    - quality: image quality tier ("low", "medium", "high"); used with image_count
+    - cost_override: if set, bypasses all cost estimation and uses this value directly
+    """
     _global_tracker.record(
         model_name=model_name,
         provider=provider,
@@ -319,5 +367,8 @@ def record_usage(
         total_tokens=total_tokens,
         duration_ms=duration_ms,
         error=error,
-        error_message=error_message
+        error_message=error_message,
+        image_count=image_count,
+        quality=quality,
+        cost_override=cost_override,
     )

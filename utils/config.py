@@ -36,6 +36,10 @@ class ExpConfig:
     max_critic_rounds: int = 3
     main_model_name: str = ""
     image_gen_model_name: str = ""
+    # Quality tier for gpt-image-* models: "low" | "medium" | "high".
+    # Tradeoff: low ~5-10s/img ($0.011); medium ~15-30s ($0.042); high ~30-60s ($0.167).
+    # Ignored for non-OpenAI image models.
+    gpt_image_quality: Literal["low", "medium", "high"] = "medium"
     work_dir: Path = Path(__file__).parent.parent
 
     timestamp: str | None = None
@@ -61,6 +65,21 @@ class ExpConfig:
             self.main_model_name = os.environ.get("MAIN_MODEL_NAME", "")
         if not self.image_gen_model_name:
             self.image_gen_model_name = os.environ.get("IMAGE_GEN_MODEL_NAME", "")
+        # gpt_image_quality fallback chain: env var, then yaml, then keep default "high"
+        env_q = os.environ.get("GPT_IMAGE_QUALITY", "").strip().lower()
+        if env_q in ("low", "medium", "high"):
+            self.gpt_image_quality = env_q
+        else:
+            try:
+                import yaml
+                config_path = self.work_dir / "configs" / "model_config.yaml"
+                if config_path.exists():
+                    with open(config_path, "r", encoding="utf-8") as f:
+                        yaml_q = (yaml.safe_load(f) or {}).get("defaults", {}).get("gpt_image_quality", "")
+                    if str(yaml_q).strip().lower() in ("low", "medium", "high"):
+                        self.gpt_image_quality = str(yaml_q).strip().lower()
+            except Exception:
+                pass
         # Hard defaults so model name is never empty
         if not self.main_model_name:
             self.main_model_name = "gemini-3.1-pro-preview"

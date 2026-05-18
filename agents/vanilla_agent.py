@@ -18,13 +18,14 @@ or writing code to generate plots based on the raw data and plot caption.
 """
 
 from concurrent.futures import ProcessPoolExecutor
-from typing import Dict, Any
+from typing import Dict, Any, Optional
 from google.genai import types
 import base64, io, asyncio
 from PIL import Image
 import json
 
 from utils import generation_utils, image_utils
+from utils.generation_utils import PreviousResponseIdExpired
 from .base_agent import BaseAgent
 
 
@@ -94,6 +95,9 @@ class VanillaAgent(BaseAgent):
                 "visual_intent_label": "Diagram Caption",
             }
 
+        # Tracks last Responses API response_id for gpt-image-2 multi-turn sessions.
+        self.last_response_ids: Dict[str, Optional[str]] = {}
+
     def __del__(self):
         if self.process_executor:
             self.process_executor.shutdown(wait=True)
@@ -130,10 +134,53 @@ class VanillaAgent(BaseAgent):
         aspect_ratio = data["additional_info"]["rounded_ratio"]
 
         if cfg["use_image_generation"]:
-            if "gpt-image" in self.model_name:
+            if not self.model_name.startswith("openrouter/") and "gpt-image-2" in self.model_name:
+                # gpt-image-2 routing:
+                #   - No prev_response_id: images.generate
+                #   - With prev_response_id: Responses API with fallback to images.generate
+                vanilla_key = f"vanilla_{cfg['task_name']}"
+                prev_response_id = data.get("additional_info", {}).get("prev_response_id")
                 image_config = {
                     "size": "1536x1024",
-                    "quality": "high",
+                    "quality": getattr(self.exp_config, "gpt_image_quality", "medium"),
+                    "background": "opaque",
+                    "output_format": "png",
+                    "aspect_ratio": aspect_ratio,
+                }
+                b64_data = None
+                new_response_id = None
+                if prev_response_id:
+                    try:
+                        b64_data, new_response_id = await generation_utils.call_openai_responses_image_with_retry_async(
+                            model_name=self.model_name,
+                            prompt=prompt_text[:30000],
+                            config=image_config,
+                            prev_response_id=prev_response_id,
+                            max_attempts=2,
+                            retry_delay=10,
+                            error_context="vanilla",
+                        )
+                        if b64_data == "Error":
+                            b64_data = None
+                    except PreviousResponseIdExpired:
+                        print("[vanilla] prev_response_id expired, falling back to images.generate")
+                        b64_data = None
+                if not b64_data or b64_data == "Error":
+                    result = await generation_utils.call_openai_image_generation_with_retry_async(
+                        model_name=self.model_name,
+                        prompt=prompt_text[:30000],
+                        config=image_config,
+                        max_attempts=5,
+                        retry_delay=30,
+                        error_context="vanilla",
+                    )
+                    b64_data = result[0] if result else "Error"
+                self.last_response_ids[vanilla_key] = new_response_id
+                response_list = [b64_data]
+            elif not self.model_name.startswith("openrouter/") and "gpt-image" in self.model_name:
+                image_config = {
+                    "size": "1536x1024",
+                    "quality": getattr(self.exp_config, "gpt_image_quality", "medium"),
                     "background": "opaque",
                     "output_format": "png",
                 }

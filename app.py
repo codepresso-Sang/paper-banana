@@ -584,7 +584,7 @@ def build_app():
                         )
                         image_model_name = gr.Textbox(
                             label="Image Generation Model",
-                            info="Model for generating diagram images",
+                            info="Model for generating diagram images. Options: gemini-3.1-flash-image-preview, gemini-3-pro-image-preview, gpt-image-2, openrouter/openai/gpt-image-2",
                             value=default_image_model,
                         )
                         save_results = gr.Dropdown(

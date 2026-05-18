@@ -573,17 +573,49 @@ async def call_openai_with_retry_async(
     return response_text_list
 
 
+class PreviousResponseIdExpired(Exception):
+    """Raised when the Responses API rejects a previous_response_id (expired or not found)."""
+
+
+def _resolve_gpt_image_params(aspect_ratio: str, image_size: str = "1k") -> dict:
+    """Map aspect_ratio to the nearest OpenAI gpt-image size preset.
+
+    Returns a dict with a 'size' key suitable for images.generate / images.edit.
+    """
+    mapping = {
+        "1:1": "1024x1024",
+        "16:9": "1536x1024",
+        "21:9": "1536x1024",
+        "9:16": "1024x1536",
+    }
+    size = mapping.get(aspect_ratio, "1536x1024")
+    return {"size": size}
+
+
 async def call_openai_image_generation_with_retry_async(
     model_name, prompt, config, max_attempts=5, retry_delay=30, error_context=""
 ):
     """
     ASYNC: Call OpenAI Image Generation API (GPT-Image) with asynchronous retry logic.
     """
-    size = config.get("size", "1536x1024")
+    if openai_client is None:
+        raise RuntimeError(
+            "OpenAI client was not initialized: missing OPENAI_API_KEY. "
+            "Please set OPENAI_API_KEY in environment, or configure api_keys.openai_api_key in configs/model_config.yaml."
+        )
+
     quality = config.get("quality", "high")
     background = config.get("background", "opaque")
     output_format = config.get("output_format", "png")
-    
+
+    # Resolve size: explicit config["size"] takes priority, else derive from aspect_ratio
+    if config.get("size"):
+        size = config["size"]
+    elif config.get("aspect_ratio"):
+        size = _resolve_gpt_image_params(config["aspect_ratio"]).get("size", "1536x1024")
+    else:
+        size = "1536x1024"
+
     # Base parameters for all models
     gen_params = {
         "model": model_name,
@@ -591,7 +623,7 @@ async def call_openai_image_generation_with_retry_async(
         "n": 1,
         "size": size,
     }
-    
+
     # Add GPT-Image specific parameters
     gen_params.update({
         "quality": quality,
@@ -599,12 +631,22 @@ async def call_openai_image_generation_with_retry_async(
         "output_format": output_format,
     })
 
+    start_time = time.time()
     for attempt in range(max_attempts):
         try:
             response = await openai_client.images.generate(**gen_params)
-            
+
             # OpenAI images.generate returns a list of images in response.data
             if response.data and response.data[0].b64_json:
+                total_duration = (time.time() - start_time) * 1000
+                record_usage(
+                    model_name=model_name,
+                    provider="openai",
+                    agent_name=error_context or "unknown",
+                    image_count=1,
+                    quality=quality,
+                    duration_ms=total_duration,
+                )
                 return [response.data[0].b64_json]
             else:
                 print(f"[Warning]: Failed to generate image via OpenAI, no data returned.")
@@ -622,9 +664,263 @@ async def call_openai_image_generation_with_retry_async(
                 await asyncio.sleep(retry_delay)
             else:
                 print(f"Error: All {max_attempts} attempts failed{context_msg}")
+                record_usage(
+                    model_name=model_name,
+                    provider="openai",
+                    agent_name=error_context or "unknown",
+                    error=True,
+                    error_message=str(e),
+                )
                 return ["Error"]
 
     return ["Error"]
+
+
+async def call_openai_image_edit_with_retry_async(
+    model_name, prompt, image_b64_list, config, max_attempts=5, retry_delay=30, error_context=""
+):
+    """
+    ASYNC: Call OpenAI Images Edit API (gpt-image-2) with retry logic.
+
+    image_b64_list: list of base64-encoded image strings to edit.
+    Returns [b64_data] on success, or ["Error"] on full failure.
+    """
+    if openai_client is None:
+        raise RuntimeError(
+            "OpenAI client was not initialized: missing OPENAI_API_KEY. "
+            "Please set OPENAI_API_KEY in environment, or configure api_keys.openai_api_key in configs/model_config.yaml."
+        )
+
+    quality = config.get("quality", "high")
+    background = config.get("background", "opaque")
+    output_format = config.get("output_format", "png")
+
+    if config.get("size"):
+        size = config["size"]
+    elif config.get("aspect_ratio"):
+        size = _resolve_gpt_image_params(config["aspect_ratio"]).get("size", "1536x1024")
+    else:
+        size = "1536x1024"
+
+    # Decode base64 images to BytesIO file-like objects
+    def _to_file_tuple(b64_str: str, index: int):
+        raw = base64.b64decode(b64_str)
+        return (f"image_{index}.png", BytesIO(raw), "image/png")
+
+    image_files = [_to_file_tuple(b64, i) for i, b64 in enumerate(image_b64_list)]
+    # Single image: pass as a single tuple; multiple: pass as list
+    image_arg = image_files[0] if len(image_files) == 1 else image_files
+
+    start_time = time.time()
+    last_exc = None
+    for attempt in range(max_attempts):
+        try:
+            edit_kwargs = {
+                "model": model_name,
+                "image": image_arg,
+                "prompt": prompt,
+                "n": 1,
+                "size": size,
+                "quality": quality,
+            }
+            # background / output_format are gpt-image-2 specific; pass when set
+            if background:
+                edit_kwargs["background"] = background
+            if output_format:
+                edit_kwargs["output_format"] = output_format
+            try:
+                response = await openai_client.images.edit(**edit_kwargs)
+            except TypeError:
+                # Older SDK may not accept background/output_format on edits
+                edit_kwargs.pop("background", None)
+                edit_kwargs.pop("output_format", None)
+                response = await openai_client.images.edit(**edit_kwargs)
+
+            if response.data and response.data[0].b64_json:
+                total_duration = (time.time() - start_time) * 1000
+                record_usage(
+                    model_name=model_name,
+                    provider="openai",
+                    agent_name=error_context or "unknown",
+                    image_count=1,
+                    quality=quality,
+                    duration_ms=total_duration,
+                )
+                return [response.data[0].b64_json]
+            else:
+                print(f"[Warning]: OpenAI image edit returned no data, retrying...")
+                if attempt < max_attempts - 1:
+                    await asyncio.sleep(retry_delay)
+                continue
+
+        except Exception as e:
+            last_exc = e
+            context_msg = f" for {error_context}" if error_context else ""
+            print(
+                f"Attempt {attempt + 1} for OpenAI image edit model {model_name} failed{context_msg}: {e}. "
+                f"Retrying in {retry_delay}s..."
+            )
+            if attempt < max_attempts - 1:
+                await asyncio.sleep(retry_delay)
+            else:
+                print(f"Error: All {max_attempts} attempts failed{context_msg}")
+
+    record_usage(
+        model_name=model_name,
+        provider="openai",
+        agent_name=error_context or "unknown",
+        error=True,
+        error_message=str(last_exc) if last_exc else "All attempts failed",
+    )
+    return ["Error"]
+
+
+async def call_openai_responses_image_with_retry_async(
+    model_name,
+    prompt,
+    config,
+    prev_response_id=None,
+    input_images=None,
+    max_attempts=5,
+    retry_delay=30,
+    error_context="",
+):
+    """
+    ASYNC: Call OpenAI Responses API with image_generation tool (gpt-image-2).
+
+    prev_response_id: if provided, passed as previous_response_id to enable
+                      conversational image editing across turns.
+    input_images: optional list of base64-encoded image strings to include as
+                  input_image content blocks.
+    Returns (b64_data, response_id) on success, or ("Error", None) on full failure.
+    Raises PreviousResponseIdExpired if the server rejects the prev_response_id.
+    """
+    if openai_client is None:
+        raise RuntimeError(
+            "OpenAI client was not initialized: missing OPENAI_API_KEY. "
+            "Please set OPENAI_API_KEY in environment, or configure api_keys.openai_api_key in configs/model_config.yaml."
+        )
+
+    quality = config.get("quality", "high")
+    background = config.get("background", "opaque")
+    output_format = config.get("output_format", "png")
+
+    if config.get("size"):
+        size = config["size"]
+    elif config.get("aspect_ratio"):
+        size = _resolve_gpt_image_params(config["aspect_ratio"]).get("size", "1536x1024")
+    else:
+        size = "1536x1024"
+
+    tools = [
+        {
+            "type": "image_generation",
+            "size": size,
+            "quality": quality,
+            "background": background,
+            "output_format": output_format,
+        }
+    ]
+
+    # Build content blocks for user turn
+    content_blocks: List[Dict[str, Any]] = []
+    if input_images:
+        for img_b64 in input_images:
+            content_blocks.append({
+                "type": "input_image",
+                "image_url": f"data:image/png;base64,{img_b64}",
+            })
+    content_blocks.append({"type": "input_text", "text": prompt})
+
+    input_payload = [{"role": "user", "content": content_blocks}]
+
+    create_kwargs: Dict[str, Any] = {
+        "model": model_name,
+        "input": input_payload,
+        "tools": tools,
+    }
+    if prev_response_id:
+        create_kwargs["previous_response_id"] = prev_response_id
+
+    start_time = time.time()
+    last_exc = None
+    for attempt in range(max_attempts):
+        try:
+            response = await openai_client.responses.create(**create_kwargs)
+
+            # Extract image_generation_call result from response output
+            b64_data = None
+            for item in (response.output or []):
+                if getattr(item, "type", None) == "image_generation_call":
+                    b64_data = getattr(item, "result", None)
+                    break
+
+            if b64_data:
+                total_duration = (time.time() - start_time) * 1000
+                # Extract token usage from Responses API (field names vary by SDK version)
+                input_tokens = 0
+                output_tokens = 0
+                usage = getattr(response, "usage", None)
+                if usage is not None:
+                    input_tokens = (
+                        getattr(usage, "input_tokens", None)
+                        or getattr(usage, "prompt_tokens", None)
+                        or 0
+                    )
+                    output_tokens = (
+                        getattr(usage, "output_tokens", None)
+                        or getattr(usage, "completion_tokens", None)
+                        or 0
+                    )
+                record_usage(
+                    model_name=model_name,
+                    provider="openai",
+                    agent_name=error_context or "unknown",
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    image_count=1,
+                    quality=quality,
+                    duration_ms=total_duration,
+                )
+                return (b64_data, response.id)
+            else:
+                print(f"[Warning]: OpenAI Responses API returned no image_generation_call result, retrying...")
+                if attempt < max_attempts - 1:
+                    await asyncio.sleep(retry_delay)
+                continue
+
+        except Exception as e:
+            last_exc = e
+            err_str = str(e)
+
+            # Detect expired / invalid previous_response_id and surface immediately
+            is_expired = (
+                "previous_response_id" in err_str.lower()
+                or (hasattr(e, "status_code") and e.status_code == 404)
+            )
+            if is_expired and prev_response_id:
+                raise PreviousResponseIdExpired(
+                    f"previous_response_id '{prev_response_id}' expired or not found: {e}"
+                ) from e
+
+            context_msg = f" for {error_context}" if error_context else ""
+            print(
+                f"Attempt {attempt + 1} for OpenAI Responses image model {model_name} failed{context_msg}: {e}. "
+                f"Retrying in {retry_delay}s..."
+            )
+            if attempt < max_attempts - 1:
+                await asyncio.sleep(retry_delay)
+            else:
+                print(f"Error: All {max_attempts} attempts failed{context_msg}")
+
+    record_usage(
+        model_name=model_name,
+        provider="openai",
+        agent_name=error_context or "unknown",
+        error=True,
+        error_message=str(last_exc) if last_exc else "All attempts failed",
+    )
+    return ("Error", None)
 
 
 async def call_openrouter_with_retry_async(

@@ -74,18 +74,21 @@ class PaperVizProcessor:
         else: # default to stylist
             current_best_image_key = f"target_{task_name}_stylist_desc0_base64_jpg"
             
+        cand_id = str(data.get("candidate_id", "?"))
         for round_idx in range(max_rounds):
             data["current_critic_round"] = round_idx
-            data = await self.critic_agent.process(data, source=source)
-            
+            data = await self._run_phase(f"Critic[r{round_idx}]", cand_id,
+                                          self.critic_agent.process(data, source=source, visualizer_agent=self.visualizer_agent))
+
             critic_suggestions_key = f"target_{task_name}_critic_suggestions{round_idx}"
             critic_suggestions = data.get(critic_suggestions_key, "")
-            
+
             if critic_suggestions.strip() == "No changes needed.":
-                print(f"[Critic Round {round_idx}] No changes needed. Stopping iteration.")
+                print(f"[cand {cand_id}][Critic r{round_idx}] No changes needed. Stopping iteration.")
                 break
-            
-            data = await self.visualizer_agent.process(data)
+
+            data = await self._run_phase(f"Visualizer[r{round_idx}]", cand_id,
+                                          self.visualizer_agent.process(data))
             
             # Check if visualization validation succeeded
             new_image_key = f"target_{task_name}_critic_desc{round_idx}_base64_jpg"
@@ -99,13 +102,22 @@ class PaperVizProcessor:
         data["eval_image_field"] = current_best_image_key
         return data
 
+    async def _run_phase(self, label: str, cand_id: str, coro):
+        """Wrap an agent.process() call with start/done logging + duration."""
+        import time as _time
+        t0 = _time.time()
+        print(f"[cand {cand_id}][{label}] start")
+        result = await coro
+        print(f"[cand {cand_id}][{label}] done ({_time.time() - t0:.1f}s)")
+        return result
+
     async def process_single_query(
         self, data: Dict[str, Any], do_eval=True
     ) -> Dict[str, Any]:
         """
         Complete processing pipeline for a single query
         """
-        # print(f"[DEBUG] -> Entered process_single_query for candidate {data.get('candidate_id', 'N/A')}")
+        cand_id = str(data.get("candidate_id", "?"))
         exp_mode = self.exp_config.exp_mode
         task_name = self.exp_config.task_name.lower()
         retrieval_setting = self.exp_config.retrieval_setting
@@ -114,51 +126,49 @@ class PaperVizProcessor:
         already_retrieved = "top10_references" in data
 
         if exp_mode == "vanilla":
-            data = await self.vanilla_agent.process(data)
+            data = await self._run_phase("Vanilla", cand_id, self.vanilla_agent.process(data))
             data["eval_image_field"] = f"vanilla_{task_name}_base64_jpg"
 
         elif exp_mode == "dev_planner":
             if not already_retrieved:
-                data = await self.retriever_agent.process(data, retrieval_setting=retrieval_setting)
-            data = await self.planner_agent.process(data)
-            data = await self.visualizer_agent.process(data)
+                data = await self._run_phase("Retriever", cand_id, self.retriever_agent.process(data, retrieval_setting=retrieval_setting))
+            data = await self._run_phase("Planner", cand_id, self.planner_agent.process(data))
+            data = await self._run_phase("Visualizer", cand_id, self.visualizer_agent.process(data))
             data["eval_image_field"] = f"target_{task_name}_desc0_base64_jpg"
 
         elif exp_mode == "dev_planner_stylist":
             if not already_retrieved:
-                data = await self.retriever_agent.process(data, retrieval_setting=retrieval_setting)
-            data = await self.planner_agent.process(data)
-            data = await self.stylist_agent.process(data)
-            data = await self.visualizer_agent.process(data)
+                data = await self._run_phase("Retriever", cand_id, self.retriever_agent.process(data, retrieval_setting=retrieval_setting))
+            data = await self._run_phase("Planner", cand_id, self.planner_agent.process(data))
+            data = await self._run_phase("Stylist", cand_id, self.stylist_agent.process(data))
+            data = await self._run_phase("Visualizer", cand_id, self.visualizer_agent.process(data))
             data["eval_image_field"] = f"target_{task_name}_stylist_desc0_base64_jpg"
 
         elif exp_mode in ["dev_planner_critic", "demo_planner_critic"]:
             if not already_retrieved:
-                data = await self.retriever_agent.process(data, retrieval_setting=retrieval_setting)
-            data = await self.planner_agent.process(data)
-            data = await self.visualizer_agent.process(data)
-            # Use max_critic_rounds from data if available, otherwise default to 3
+                data = await self._run_phase("Retriever", cand_id, self.retriever_agent.process(data, retrieval_setting=retrieval_setting))
+            data = await self._run_phase("Planner", cand_id, self.planner_agent.process(data))
+            data = await self._run_phase("Visualizer", cand_id, self.visualizer_agent.process(data))
             max_rounds = data.get("max_critic_rounds", 3)
             data = await self._run_critic_iterations(data, task_name, max_rounds=max_rounds, source="planner")
             if "demo" in exp_mode: do_eval = False
 
         elif exp_mode in ["dev_full", "demo_full"]:
             if not already_retrieved:
-                data = await self.retriever_agent.process(data, retrieval_setting=retrieval_setting)
-            data = await self.planner_agent.process(data)
-            data = await self.stylist_agent.process(data)
-            data = await self.visualizer_agent.process(data)
-            # Use max_critic_rounds from data (if set) or config
+                data = await self._run_phase("Retriever", cand_id, self.retriever_agent.process(data, retrieval_setting=retrieval_setting))
+            data = await self._run_phase("Planner", cand_id, self.planner_agent.process(data))
+            data = await self._run_phase("Stylist", cand_id, self.stylist_agent.process(data))
+            data = await self._run_phase("Visualizer", cand_id, self.visualizer_agent.process(data))
             max_rounds = data.get("max_critic_rounds", self.exp_config.max_critic_rounds)
             data = await self._run_critic_iterations(data, task_name, max_rounds=max_rounds, source="stylist")
             if "demo" in exp_mode: do_eval = False
-        
+
         elif exp_mode == "dev_polish":
-            data = await self.polish_agent.process(data)
+            data = await self._run_phase("Polish", cand_id, self.polish_agent.process(data))
             data["eval_image_field"] = f"polished_{task_name}_base64_jpg"
-        
+
         elif exp_mode == "dev_retriever":
-            data = await self.retriever_agent.process(data)
+            data = await self._run_phase("Retriever", cand_id, self.retriever_agent.process(data))
             do_eval = False
 
         else:
